@@ -31,6 +31,8 @@ class TelegramBot:
         self.application.add_handler(CommandHandler("installments", self.installments_command))
         self.application.add_handler(CommandHandler("periods", self.periods_command))
         self.application.add_handler(CommandHandler("payments", self.payments_command))
+        self.application.add_handler(CommandHandler("link", self.link_command))
+        self.application.add_handler(CommandHandler("whoami", self.whoami_command))
         
         # Callback query handler for period selection
         self.application.add_handler(CallbackQueryHandler(self.handle_period_selection))
@@ -49,15 +51,22 @@ I help Amir, Targol, and Baba track shared expenses and payments.
 
 📝 **How to use:**
 
-**Add a transaction:**
+**1️⃣ Link your account (IMPORTANT!):**
+• `/link amir` - if you're Amir
+• `/link targol` - if you're Targol  
+• `/link baba` - if you're Baba
+
+**2️⃣ Add a transaction:**
 • Normal: `1000.n.amir.nahar` (1000 TL for Amir, reason: nahar)
 • Installment: `10000.y.targol.kafsh.6/2025.3` (10000 TL, 3 months starting June 2025)
 • For Baba: `500.n.baba.groceries`
 
-**Record a payment:**
-• `1000.paid` (someone paid 1000 TL back)
+**3️⃣ Record a payment:**
+• `1000.paid` (automatically records as YOUR payment)
 
 **Commands:**
+• /link - Link your Telegram account
+• /whoami - Check which user you're linked to
 • /balance - See who owes whom
 • /report - View period-based reports (select period)
 • /installments - Active installments
@@ -199,6 +208,101 @@ Need help? Just ask! 😊
         finally:
             db.close()
     
+    async def link_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /link command - link Telegram account to a user"""
+        if not context.args or len(context.args) == 0:
+            await update.message.reply_text(
+                "❌ Please specify which user you are.\n\n"
+                "Usage: `/link <username>`\n\n"
+                "Examples:\n"
+                "• `/link amir`\n"
+                "• `/link targol`\n"
+                "• `/link baba`"
+            )
+            return
+        
+        username = context.args[0].lower()
+        
+        # Validate username
+        if username not in ['amir', 'targol', 'baba']:
+            await update.message.reply_text(
+                f"❌ Unknown user '{username}'.\n\n"
+                "Valid users: `amir`, `targol`, `baba`"
+            )
+            return
+        
+        # Get Telegram user info
+        telegram_user = update.message.from_user
+        telegram_id = telegram_user.id
+        telegram_name = telegram_user.first_name or telegram_user.username or "Unknown"
+        
+        db = SessionLocal()
+        try:
+            # Find user in database
+            user = db.query(User).filter(User.name == username).first()
+            if not user:
+                await update.message.reply_text(f"❌ User '{username}' not found in database.")
+                return
+            
+            # Check if this Telegram ID is already linked to someone else
+            existing = db.query(User).filter(
+                User.telegram_id == telegram_id,
+                User.name != username
+            ).first()
+            
+            if existing:
+                await update.message.reply_text(
+                    f"⚠️ Your Telegram account is already linked to **{existing.name.title()}**.\n\n"
+                    f"If you want to change it to **{username.title()}**, please contact an admin."
+                )
+                return
+            
+            # Link the account
+            user.telegram_id = telegram_id
+            db.commit()
+            
+            await update.message.reply_text(
+                f"✅ **Account Linked!**\n\n"
+                f"Telegram: {telegram_name}\n"
+                f"User: {username.title()}\n\n"
+                f"Now when you send `1000.paid`, the bot will automatically know it's from you!"
+            )
+        
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error linking account: {str(e)}")
+            db.rollback()
+        finally:
+            db.close()
+    
+    async def whoami_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /whoami command - show linked account"""
+        telegram_user = update.message.from_user
+        telegram_id = telegram_user.id
+        telegram_name = telegram_user.first_name or telegram_user.username or "Unknown"
+        
+        db = SessionLocal()
+        try:
+            user = db.query(User).filter(User.telegram_id == telegram_id).first()
+            
+            if user:
+                await update.message.reply_text(
+                    f"👤 **Your Account**\n\n"
+                    f"Telegram: {telegram_name}\n"
+                    f"Linked to: **{user.name.title()}**\n\n"
+                    f"Payments you make will be recorded under {user.name.title()}."
+                )
+            else:
+                await update.message.reply_text(
+                    f"❌ **Not Linked**\n\n"
+                    f"Your Telegram account is not linked to any user.\n\n"
+                    f"Use `/link <username>` to link your account:\n"
+                    f"• `/link amir`\n"
+                    f"• `/link targol`\n"
+                    f"• `/link baba`"
+                )
+        finally:
+            db.close()
+    
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle text messages (transactions and payments)"""
         message_text = update.message.text.strip()
@@ -291,21 +395,26 @@ Need help? Just ask! 😊
         """Process and save a payment"""
         db = SessionLocal()
         try:
-            # For now, we'll need to track which user made the payment
-            # This could be enhanced by linking Telegram user IDs
-            # For simplicity, let's assume the person sending the message is making the payment
-            
             # Get telegram user info
             telegram_user = update.message.from_user
             telegram_id = telegram_user.id
+            telegram_name = telegram_user.first_name or telegram_user.username or "Unknown"
             
             # Try to find user by telegram_id
             user = db.query(User).filter(User.telegram_id == telegram_id).first()
             
-            # If not found, default to asking (for now just use Amir)
+            # If not linked, ask them to link their account
             if not user:
-                # TODO: Enhance this to properly identify the payer
-                user = db.query(User).filter(User.name == "amir").first()
+                await update.message.reply_text(
+                    f"⚠️ **Account Not Linked**\n\n"
+                    f"Hi {telegram_name}! I don't know which user you are.\n\n"
+                    f"Please link your account first:\n"
+                    f"• `/link amir` - if you're Amir\n"
+                    f"• `/link targol` - if you're Targol\n"
+                    f"• `/link baba` - if you're Baba\n\n"
+                    f"Then try recording the payment again."
+                )
+                return
             
             payment = Payment(
                 amount=data['amount'],
